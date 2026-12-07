@@ -1,4 +1,4 @@
-﻿"""
+"""
 step4_balance_dataset.py
 Step 4: Clean, Balance, and Assemble the Final Benchmark Corpus.
 Aligns with Paper Section 3.3:
@@ -105,7 +105,7 @@ def clean_and_assemble_corpus():
     y_true = (df_final["label"] == "toxic").astype(int).values
     y_scores = df_final["score"].values
     roc_auc = roc_auc_score(y_true, y_scores)
-    print(f"Classifier ROC-AUC: {roc_auc:.4f} (Paper reported: 0.684)")
+    print(f"Classifier ROC-AUC: {roc_auc:.4f}")
 
 if __name__ == "__main__":
     clean_and_assemble_corpus()

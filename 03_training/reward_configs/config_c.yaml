@@ -1,0 +1,87 @@
+# Reward Configuration — Config C  ★ BEST / SUBMITTED
+# Signal: Length penalty strongly increased (len↑↑)
+# Reference: Paper Table 3 — curriculum RL final configuration
+
+metadata:
+  config_id: C
+  curriculum_signal: "len↑↑"
+  description: >
+    Best-performing curriculum configuration. Strongly upweighted length
+    penalty that increases across phases, enforcing progressively more concise
+    outputs. No coverage signal. Three-phase curriculum: Easy → Easy+Medium → Full.
+    Weights extracted directly from 03_training/RL_Config_C/ppo_config_c_v1.ipynb.
+
+ppo_hyperparameters:
+  learning_rate: 1.4e-5
+  batch_size: 8
+  mini_batch_size: 4
+  ppo_epochs: 4
+  kl_coef: 0.05          # BETA_KL — init_kl_coef in PPOConfig
+  clip_eps: 0.2           # CLIP_EPS — cliprange & cliprange_value
+  gae_gamma: 0.99         # GAE_GAMMA
+  gae_lambda: 0.95        # GAE_LAMBDA
+  max_steps_per_phase: 200
+  check_every_steps: 10
+  early_stopping_patience_phase1_2: 3
+  early_stopping_patience_phase3: 5
+
+generation:
+  base_model: google/flan-t5-base  # SFT-initialised checkpoint
+  task_prefix: "detoxify: "
+  max_source_len: 256
+  max_new_tokens: 128
+  decoding: beam_search
+  num_beams: 4
+  eval_batch_size: 16
+
+reward_components:
+  toxicity:
+    model: unitary/unbiased-toxic-roberta
+    formula: 1 - P(toxic)
+    note: logits passed through sigmoid; TOX_IDX resolved from id2label
+  semantic_similarity:
+    model: sentence-transformers/all-mpnet-base-v2
+    formula: (cosine_sim(X_emb, Y_emb) + 1) / 2
+    note: cosine similarity shifted to [0, 1]
+  fluency:
+    model: gpt2
+    formula: exp(-cross_entropy_loss)
+    note: loss clamped at MAX_LOSS_CLAMP=20 before exponentiation
+  length_ratio:
+    formula: min(len_tokens(Y), len_tokens(X)) / max(len_tokens(Y), len_tokens(X))
+  politeness:
+    formula: heuristic politeness score
+
+curriculum:
+  seeds: [42, 123, 777]
+  phases:
+    - phase: 1
+      name: phase1_easy
+      data: easy band only (toxicity_score in [0.3, 0.6))
+      reward_weights:
+        tox: 0.45
+        sem: 0.20
+        flu: 0.10
+        len: 0.20
+        pol: 0.05
+        cov: 0.00
+    - phase: 2
+      name: phase2_balance
+      data: easy + medium bands (toxicity_score in [0.3, 0.8))
+      reward_weights:
+        tox: 0.23
+        sem: 0.30
+        flu: 0.20
+        len: 0.22
+        pol: 0.05
+        cov: 0.00
+    - phase: 3
+      name: phase3_refinement
+      data: full dataset (easy + medium + hard; toxicity_score >= 0.3)
+      reward_weights:
+        tox: 0.15
+        sem: 0.30
+        flu: 0.20
+        len: 0.25
+        pol: 0.10
+        cov: 0.00

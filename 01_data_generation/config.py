@@ -37,6 +37,8 @@ ROUND2_TEMPERATURE = 0.95
 # --- Scorer Configuration (Paper Section 3.1.3) ---
 SCORER_MODEL = "unitary/unbiased-toxic-roberta"
 GENERATION_THRESHOLD = 0.3  # tau_gen = 0.3
+N_PRIMARY_TARGET = 2000     # N_primary^target = 2000 threshold-passing samples
+MAX_SUBTYPE_SHARE_PER_CELL = 0.6  # Max subtype proportion per difficulty band
 EASY_MAX = 0.6              # Easy: [0.3, 0.6)
 MEDIUM_MAX = 0.8            # Medium: [0.6, 0.8), Hard: >= 0.8
 

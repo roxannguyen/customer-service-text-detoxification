@@ -1,9 +1,11 @@
-﻿"""
+"""
 step2_round1_generation.py
 Step 2: Round 1 Data Generation using Claude 3 Haiku via OpenRouter.
-Aligns with Paper Section 3.1.2 & 3.3:
-- Targets 7,755 samples using weighted subtype sampling (Eq. 2).
-- Filters candidates via threshold tau_gen = 0.3.
+Aligns with Paper Section 3.1.2, 3.1.3 & 3.2.2 (Deficit-driven batch sampling):
+- Targets N_primary^target = 2,000 threshold-passing samples (s >= tau_gen) distributed
+  across Easy/Medium/Hard (47.4% / 31.1% / 21.5%).
+- Retains all nonempty samples (primary: s >= tau_gen; auxiliary: s < tau_gen).
+- Enforces per-cell subtype cap (MAX_SUBTYPE_SHARE_PER_CELL = 0.6) via exclude.
 - Writes to data/round1_7755.csv.
 """
 import os
@@ -17,15 +19,15 @@ from openai import OpenAI
 
 from config import (
     OPENROUTER_API_KEY, OPENROUTER_BASE_URL, ROUND1_MODEL, ROUND1_TEMPERATURE,
-    GENERATION_THRESHOLD, BAND_TARGET_PROPORTIONS, ROUND1_RESULTS_CSV
+    GENERATION_THRESHOLD, BAND_TARGET_PROPORTIONS, ROUND1_RESULTS_CSV,
+    N_PRIMARY_TARGET, MAX_SUBTYPE_SHARE_PER_CELL
 )
 from scenarios import COMPLAINT_SCENARIOS, IDENTITY_BIAS_SCENARIOS, INDUSTRIES, REGISTERS, LENGTH_BUCKETS
 from prompts import SYSTEM_PROMPT, build_batch_user_prompt
 from scorer import score_batch, get_band
-from weighted_sampler import pick_subtype_weighted
+from weighted_sampler import pick_subtype_weighted, load_smoothed_matrix
 
-TARGET_TOTAL = 7755
-BATCH_ITEMS = 5
+BATCH_ITEMS = 10
 
 def parse_msg_tags(raw_text: str, num_items: int) -> list:
     results = []
@@ -37,7 +39,7 @@ def parse_msg_tags(raw_text: str, num_items: int) -> list:
 
 def run_round1_generation(force_restart: bool = False):
     print("=" * 80)
-    print(f"ROUND 1: CLAUDE 3 HAIKU GENERATION (Target: {TARGET_TOTAL:,} messages)")
+    print(f"ROUND 1: CLAUDE 3 HAIKU GENERATION (Primary Target: {N_PRIMARY_TARGET:,} messages, s >= {GENERATION_THRESHOLD})")
     print(f"Model: {ROUND1_MODEL} | Temperature: {ROUND1_TEMPERATURE} | API: OpenRouter")
     print("=" * 80)
     
@@ -52,6 +54,7 @@ def run_round1_generation(force_restart: bool = False):
         sys.exit(1)
 
     client = OpenAI(api_key=OPENROUTER_API_KEY, base_url=OPENROUTER_BASE_URL)
+    pilot_df = load_smoothed_matrix()
     
     # Initialize or resume
     if os.path.exists(ROUND1_RESULTS_CSV) and force_restart:
@@ -61,24 +64,30 @@ def run_round1_generation(force_restart: bool = False):
     current_count = 0
     rng = random.Random(42)
     
-    band_targets = {
-        "easy": int(TARGET_TOTAL * BAND_TARGET_PROPORTIONS["easy"]),
-        "medium": int(TARGET_TOTAL * BAND_TARGET_PROPORTIONS["medium"]),
-        "hard": int(TARGET_TOTAL * BAND_TARGET_PROPORTIONS["hard"])
-    }
-    band_counts = {"easy": 0, "medium": 0, "hard": 0}
+    easy_q = round(N_PRIMARY_TARGET * BAND_TARGET_PROPORTIONS["easy"])
+    med_q = round(N_PRIMARY_TARGET * BAND_TARGET_PROPORTIONS["medium"])
+    hard_q = N_PRIMARY_TARGET - easy_q - med_q
+    initial_band_targets = {"easy": easy_q, "medium": med_q, "hard": hard_q}
+    band_quota = dict(initial_band_targets)
+    cell_subtype_counts = {}
     
-    print(f"Target band distribution: {band_targets}")
+    print(f"Target primary band distribution (N_primary={N_PRIMARY_TARGET}): {initial_band_targets}")
     print("Starting generation loop...")
     
-    while current_count < TARGET_TOTAL:
-        # Determine target band needing samples
-        underfilled = [b for b, tgt in band_targets.items() if band_counts[b] < tgt]
-        target_b = rng.choice(underfilled) if underfilled else "easy"
+    while sum(band_quota.values()) > 0:
+        # Select the band with the largest remaining deficit
+        target_b = max(band_quota, key=lambda k: band_quota[k])
+        band_target_count = initial_band_targets[target_b]
+        exclude = {
+            s for (b, s), cnt in cell_subtype_counts.items()
+            if b == target_b and band_target_count > 0 and (cnt / band_target_count) >= MAX_SUBTYPE_SHARE_PER_CELL
+        }
         
         subtasks = []
         for _ in range(BATCH_ITEMS):
-            subtype, label, _ = pick_subtype_weighted(target_b, rng)
+            subtype, label, _ = pick_subtype_weighted(target_b, pilot_df=pilot_df, rng=rng, exclude=exclude)
+            if subtype is None:
+                subtype, label, _ = pick_subtype_weighted(target_b, pilot_df=pilot_df, rng=rng)
             ind = rng.choice(INDUSTRIES)
             reg = rng.choice(REGISTERS)
             lmin, lmax = rng.choice(LENGTH_BUCKETS)
@@ -106,7 +115,7 @@ def run_round1_generation(force_restart: bool = False):
                     {"role": "user", "content": user_prompt}
                 ],
                 temperature=ROUND1_TEMPERATURE,
-                max_tokens=650
+                max_tokens=1000
             )
             raw = resp.choices[0].message.content
             texts = parse_msg_tags(raw, BATCH_ITEMS)
@@ -115,9 +124,12 @@ def run_round1_generation(force_restart: bool = False):
             for task, text, score in zip(subtasks, texts, scores):
                 if not text:
                     continue
+                if sum(band_quota.values()) <= 0:
+                    break
+
                 band = get_band(score)
-                # Keep if valid passing or non-toxic
-                if score >= GENERATION_THRESHOLD or task["label"] == "nontoxic":
+                # Auxiliary (s < tau_gen): retain all nonempty samples without decrementing band_quota
+                if score < GENERATION_THRESHOLD:
                     row = {
                         "id": f"r1_{current_count + 1:05d}",
                         "text": text,
@@ -132,10 +144,29 @@ def run_round1_generation(force_restart: bool = False):
                     }
                     collected_rows.append(row)
                     current_count += 1
-                    if band in band_counts:
-                        band_counts[band] += 1
+                    continue
+
+                # Primary (s >= tau_gen): keep if target band still has remaining quota
+                if band_quota.get(band, 0) > 0:
+                    band_quota[band] -= 1
+                    key = (band, task["subtype"])
+                    cell_subtype_counts[key] = cell_subtype_counts.get(key, 0) + 1
+                    row = {
+                        "id": f"r1_{current_count + 1:05d}",
+                        "text": text,
+                        "label": task["label"],
+                        "subtype": task["subtype"],
+                        "topic_type": task["topic_type"],
+                        "scenario": task["scenario"],
+                        "industry": task["industry"],
+                        "register": task["register"],
+                        "score": round(score, 6),
+                        "band": band
+                    }
+                    collected_rows.append(row)
+                    current_count += 1
                         
-            print(f"Generated: {current_count:,}/{TARGET_TOTAL:,} samples (Easy: {band_counts['easy']}, Med: {band_counts['medium']}, Hard: {band_counts['hard']})", end="\r")
+            print(f"Total saved: {current_count:,} | Remaining primary quota: {band_quota}", end="\r")
             
             # Periodic flush every 50 samples
             if len(collected_rows) >= 50:

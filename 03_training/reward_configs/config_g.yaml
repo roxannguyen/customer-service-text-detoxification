@@ -1,0 +1,75 @@
+# Reward Configuration — Config G
+# Signal: Length + Semantic upweighted (len + sem)
+# Reference: Paper Table 3
+
+metadata:
+  config_id: G
+  curriculum_signal: "len + sem"
+  description: >
+    Curriculum combining length penalty with strongly upweighted semantic
+    similarity signal. No coverage signal. Tests whether emphasising
+    semantic preservation alongside length produces better outputs.
+    Three-phase curriculum: Easy → Easy+Medium → Full.
+
+ppo_hyperparameters:
+  learning_rate: 1.4e-5
+  batch_size: 8
+  mini_batch_size: 4
+  ppo_epochs: 4
+  kl_coef: 0.05
+  clip_eps: 0.2
+  gae_gamma: 0.99
+  gae_lambda: 0.95
+  max_steps_per_phase: 200
+  check_every_steps: 10
+  early_stopping_patience_phase1_2: 3
+  early_stopping_patience_phase3: 5
+
+reward_components:
+  toxicity:
+    model: unitary/unbiased-toxic-roberta
+    formula: 1 - P(toxic)
+  semantic_similarity:
+    model: sentence-transformers/all-mpnet-base-v2
+    formula: (cosine_sim(X, Y) + 1) / 2
+  fluency:
+    model: gpt2
+    formula: exp(-perplexity_loss), clamped at MAX_LOSS=20
+  length_ratio:
+    formula: min(len(Y), len(X)) / max(len(Y), len(X))
+  politeness:
+    formula: heuristic politeness score
+
+curriculum:
+  seeds: [42, 123, 777]
+  phases:
+    - phase: 1
+      name: phase1_easy
+      data: easy band only
+      reward_weights:
+        tox: 0.45
+        sem: 0.35
+        flu: 0.10
+        len: 0.05
+        pol: 0.05
+        cov: 0.00
+    - phase: 2
+      name: phase2_balance
+      data: easy + medium bands
+      reward_weights:
+        tox: 0.23
+        sem: 0.45
+        flu: 0.20
+        len: 0.07
+        pol: 0.05
+        cov: 0.00
+    - phase: 3
+      name: phase3_refinement
+      data: full dataset
+      reward_weights:
+        tox: 0.15
+        sem: 0.47
+        flu: 0.20
+        len: 0.08
+        pol: 0.10
+        cov: 0.00

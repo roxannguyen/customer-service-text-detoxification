@@ -1,0 +1,61 @@
+# Reward Configuration — Flat C
+# Signal: Length↑↑ — flat (non-curriculum) baseline
+# Reference: Paper Table 3
+
+metadata:
+  config_id: Flat_C
+  curriculum_signal: "len↑↑, flat"
+  description: >
+    Non-curriculum (flat) baseline using the same reward signal as Config C.
+    Fixed reward weights throughout training — no phase progression.
+    Trained on the full dataset from the start (no easy→medium→hard schedule).
+    Used as a direct ablation against Config C to isolate the contribution
+    of curriculum scheduling.
+
+ppo_hyperparameters:
+  learning_rate: 1.4e-5
+  batch_size: 8
+  mini_batch_size: 4
+  ppo_epochs: 4
+  kl_coef: 0.05
+  clip_eps: 0.2
+  gae_gamma: 0.99
+  gae_lambda: 0.95
+  max_steps_per_phase: 200
+  check_every_steps: 10
+  early_stopping_patience: 5
+
+generation:
+  base_model: google/flan-t5-base  # SFT-initialised checkpoint
+  task_prefix: "detoxify: "
+  max_source_len: 256
+  max_new_tokens: 128
+  decoding: beam_search
+  num_beams: 4
+  eval_batch_size: 16
+
+reward_components:
+  toxicity:
+    model: unitary/unbiased-toxic-roberta
+    formula: 1 - P(toxic)
+  semantic_similarity:
+    model: sentence-transformers/all-mpnet-base-v2
+    formula: (cosine_sim(X, Y) + 1) / 2
+  fluency:
+    model: gpt2
+    formula: exp(-perplexity_loss), clamped at MAX_LOSS=20
+  length_ratio:
+    formula: min(len(Y), len(X)) / max(len(Y), len(X))
+  politeness:
+    formula: heuristic politeness score
+
+training:
+  seeds: [42, 123, 777]
+  curriculum: false   # flat — single phase, full dataset from start
+  reward_weights:
+    tox: 0.15
+    sem: 0.30
+    flu: 0.20
+    len: 0.25
+    pol: 0.10
+    cov: 0.00
